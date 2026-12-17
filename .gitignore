@@ -1,0 +1,27 @@
+# Сырые данные, ответы и локальные эксперименты
+data/
+*.csv
+*.csv.*
+*.tsv
+*.jsonl
+*.zip
+*.rar
+*.7z
+*.parquet
+review.json
+*.log
+*.npy
+*.npz
+*.cbm
+*.pkl
+*.joblib
+*.bin
+*.pt
+*.safetensors
+models/
+catboost_info/
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.pytest_cache/
