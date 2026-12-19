@@ -69,6 +69,8 @@ class SelectionTests(unittest.TestCase):
         cases = [
             ("Скидка 5000", NONE),
             ("Доплачу при обмене 20 тысяч", NONE),
+            ("При обмене доплату предлагаю 150 000", NONE),
+            ("Могу дать 50 тыс в качестве доплаты", NONE),
             ("Доставка стоит 800. Дам 600 за товар", "600"),
             ("13 тысяч не потяну, могу дать 10к", "10к"),
             ("За 120000 заберу. Пробег 220000 км?", "120000"),
@@ -83,6 +85,43 @@ class SelectionTests(unittest.TestCase):
         for scores in ([], [float("nan")], [.9, .9]):
             with self.assertRaises(ValueError):
                 select(Batch([group]), scores, .35, .5)
+
+    def test_service_duration_is_not_a_bid(self):
+        for message, expected in [
+            ("Готова за 2 часа отдать 1500", "1500"),
+            ("За 2–3 часа готов заплатить за работу 1500", "1500"),
+            ("За 50 × 70 готов заплатить 90 рублей", "90 рублей"),
+            ("Размер 120x80 см", NONE),
+            ("Окно 2,5 × 3 м, бюджет до 12 тыс", "12 тыс"),
+            ("Дам 1500 за 2 куб.м", "1500"),
+            ("Предлагаю 1500 час", "1500"),
+            ("Не готова 5000, максимум 4000", "4000"),
+            ("За 2500 руб месяц аренды устроит", "2500 руб"),
+            ("Больше 3000 не дам", "3000"),
+            ("У вас за 20000? Готов 15000", "15000"),
+            ("Бюджет 15 000, за 20 000 точно не возьму", "15 000"),
+        ]:
+            with self.subTest(message=message):
+                group = offers(dialog(message, category="Services"))
+                self.assertEqual(choose(group, [.9] * len(group), .4, .8), expected)
+
+    def test_budget_question_across_messages(self):
+        chat = dialog((True, "На какой бюджет рассчитываете?"), "Сейчас скажу",
+                      "500 евро", "за работу", (True, "Могу за 550"), category="Services")
+        group = offers(chat)
+        self.assertEqual([o.text for o in group], ["500 евро"])
+        self.assertTrue(group[0].explicit)
+        self.assertIn("Продавец на какой бюджет", group[0].context)
+        self.assertIn("Продавец могу за 550", group[0].context)
+
+    def test_seller_quote_is_context_only(self):
+        echo = dialog((True, "Цена 12000"), "12 тысяч?")
+        bid = dialog((True, "Цена 15000"), "12 тысяч?")
+        first, second = offers(echo), offers(bid)
+        self.assertEqual([x.text for x in first], ["12 тысяч"])
+        self.assertEqual([x.text for x in second], ["12 тысяч"])
+        self.assertNotEqual(first[0].numeric, second[0].numeric)
+        self.assertEqual(choose(second, [.95], .45, 1), "12 тысяч")
 
     def test_two_different_intents_in_one_message(self):
         for text, expected in [
@@ -103,12 +142,14 @@ class SelectionTests(unittest.TestCase):
     def test_estimates_are_independent_of_id_and_label(self):
         chat = dialog("За 12 тысяч заберу.", (True, "Могу за 14."), "Ну максимум 13 тысяч.")
         data = [Row("1", chat, "12 тысяч"), Row("2", chat, None)]
-        for extra in ("text", "bert"):
+        for use_bert in (False, True):
             def classify(batch):
                 import numpy as np
                 return np.array([.9, .8] * len(batch.groups))
-            self.assertEqual(predict({"tree": classify, extra: classify}, data),
-                             ["13 тысяч", "13 тысяч"])
+            models = {"tree": classify, "text": classify}
+            if use_bert:
+                models["bert"] = classify
+            self.assertEqual(predict(models, data), ["13 тысяч", "13 тысяч"])
 
     def test_labels_and_ids_never_enter_features(self):
         chat = dialog("Беру за 12,5к")
@@ -121,6 +162,22 @@ class SelectionTests(unittest.TestCase):
         text = "За 12<IMAGE>тысяч заберу"
         self.assertTrue(all(item.text in text for item in offers(dialog(text))))
         self.assertNotIn("12 тысяч", [o.text for o in offers(dialog(text))])
+        group = offers(dialog(text))
+        self.assertNotEqual(choose(group, [.9] * len(group), .4, .8), "тысяч")
+
+    def test_rejected_alternative_is_not_the_maximum(self):
+        for message, expected in [
+            ("У меня бюджет 100000, а не 150000", "100000"),
+            ("Согласен за 1000, но не 1200", "1000"),
+            ("Сделаете за 5000 вместо 7000?", "5000"),
+            ("Не потяну 3000, за 2500 сделаете?", "2500"),
+            ("Предлагаю 130000, в объявлении 150000", "130000"),
+            ("Хотелось бы сэкономить 5–10%", NONE),
+            ("Дам 10000-5%", "10000"),
+        ]:
+            with self.subTest(message=message):
+                group = offers(dialog(message))
+                self.assertEqual(choose(group, [.9] * len(group), .4, .8), expected)
 
 
 class DataTests(unittest.TestCase):
@@ -163,6 +220,16 @@ class DataTests(unittest.TestCase):
         duplicate = [Row("same", r.chat, r.target) for r in rows]
         with self.assertRaises(ValueError):
             split_train(duplicate)
+
+    def test_every_buyer_group_is_checked_once(self):
+        rows = [Row(str(i), dialog(str(i % 50), (True, str(i))), NONE) for i in range(100)]
+        checked = []
+        for k in range(5):
+            train, check = split_train(rows, k)
+            self.assertTrue({r.chat.messages[0] for r in train}.isdisjoint(
+                r.chat.messages[0] for r in check))
+            checked.extend(check)
+        self.assertCountEqual(checked, rows)
 
     def test_validate_only_skips_test_and_output(self):
         train = [Row("1", dialog("За 500"), "500")]

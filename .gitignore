@@ -19,6 +19,7 @@ review.json
 *.pt
 *.safetensors
 models/
+experiments/
 catboost_info/
 .venv/
 __pycache__/

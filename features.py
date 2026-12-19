@@ -24,20 +24,39 @@ UNITS = re.compile(
     r"гб|gb|пробег|класс|литр|комн|чел|размер|дюйм|месяц|лет|этаж|марта|апрел|мая)"
 )
 REJECT = re.compile(r"дорог|не потян|не устра|нет таких|не готов|откаж|не интерес")
-SELLER_ASK = re.compile(r"бюдж|рассчит|расчит|предл|сколько|ваша цена|вашу цену|на какую")
+SELLER_ASK = re.compile(
+    r"бюдж|расс?чит|предл|сколько хотите|поч[её]м|за сколько|по ч[её]м|ваш[ау] цен|"
+    r"какая (?:у вас )?цен|какую сумм|по цене|сумм[ау] (?:какая|хотите)|ценник|ориентир по сумме"
+)
+NEGOTIATE = re.compile(r"торг|скидк|уступ|скин|дорог|дешев|край|согласе?н|договорим|по рукам|бюдж|цен[ау]|стоимост")
+LIMIT = re.compile(
+    r"\b(?:до|не выше|не больше|максимум|минимум|край|в районе|порядка|на руках|"
+    r"хотя бы|хочу|расс?читыва\w* на|(?:желаемая |моя )?цена|бюджет|потолок)\s*[:=]?\s*$"
+)
+SERVICE = re.compile(r"сдела|выполн|уложи|уложит|сможете|сможешь|справит|получит|соглас|заказа|возьм[её]т|поедете|отвез")
+QUANTITY = re.compile(r"сколько (?:штук|нужно|надо|человек|метров|дней|часов)|размер|объ[её]м|количеств|площадь|модель|характеристик")
 SELLER_REPLY = re.compile(r"мало|дешев|нет|готов|отдам|не интерес|низк|торг|не отдам|соглас|не продам")
 MONEY = re.compile(r"[₽$€]|руб|тыс|млн|лям|(?:\d|\s)[рткk]\b")
 RANGE = re.compile(r"\.?\s*(?:[-\u2013\u2014…]+|\.{2,}|до)\s*", re.I)
-FIXED_UNIT = re.compile(r"[₽$€]|(?:руб\w*|доллар\w*|евро|usd|eur)\b|(?:\s|\d)р\b", re.I)
+FIXED_UNIT = re.compile(r"[₽$€]|(?:руб\w*|доллар\w*|евро|дирхам\w*|rub|usd|eur)\b|(?:\s|\d)р\b", re.I)
 NOT_PRICE_LEFT = re.compile(
-    r"(?:скидк[ауи]|доплат(?:[ауые]|ой)|доплачу|скин(?:ете|уть|ь)|доставк[аиу]|пробег)"
-    r"(?:\s+(?:при обмене|в|на|за|стоит|будет|около|размере|ещ[её]))*\s*[=:]?$"
+    r"\b(?:скидк[ауи]|доплат(?:[ауые]|ой)|доплачу|скин(?:ете|уть|ь)|доставк[аиу]|пробег)"
+    r"(?:\s+(?:при обмене|в|на|за|стоит|будет|около|размере|ещ[её]|предлагаю|предложу|дам|могу дать))*\s*[=:]?$"
+)
+MEASURE = re.compile(
+    r"^(?:шт|км|кг|см|мм|метр(?:а|ов)?|куб(?:а|ов)?|гб|gb|год[ау]?|лет|час(?:а|ов)?|минут[аыу]?|"
+    r"день|дня|дней|недел[юияь]|месяц(?:а|ев)?|человек(?:а)?|этаж(?:а|ей)?|комнат[аыу]?)\b"
 )
 NOT_PRICE_RIGHT = re.compile(
-    r"^(?:%|(?:шт|км|кг|см|мм|метров|гб|gb|год[ау]?|лет|часов)\b|"
-    r"(?:это\s+)?(?:очень\s+)?дорог(?:о|овато)\b|не (?:готов|потяну|осилю)\b|"
-    r"(?:за |на )?(?:доставк[ауи]|доплат[ауые]|скидк[ауи])\b)"
+    r"^(?:%|(?:это\s+)?(?:очень\s+)?дорог(?:о|овато)\b|"
+    r"(?:точно |я |уже )?не (?:готова?|потяну|осилю|возьму|куплю|заберу|дам)\b|"
+    r"(?:за |на |в качестве )?(?:доставк[ауи]|доплат[ауые]|скидк[ауи])\b)"
 )
+REFUSAL = re.compile(
+    r"\b(?:а не|но не|вместо|не (?:за|дам|заплачу|потяну|осилю|куплю за|возьму за|"
+    r"готова?(?: (?:дать|платить|заплатить|за))?))$"
+)
+LISTED = re.compile(r"\bв объявлении(?: цена| указано| стоит)?$")
 OFFER_LEFT = re.compile(
     r"(?:\bза|предлагаю|предложу|могу дать|готов дать|возьму|дам|заберу|"
     r"готов заплатить|бюджет|максимум|на руках|потолок|в пределах|край)"
@@ -50,7 +69,8 @@ OFFER_RIGHT = re.compile(
 PERSONAL = re.compile(
     r"\b(?:дам|даю|предлагаю|предложу|(?:готова?|могу) (?:дать|заплатить|предложить)|"
     r"готова? (?:купить|забрать) за|по карману|могу себе позволить|мой бюджет|"
-    r"у меня бюджет|могу потратить|готова? потратить)(?: только| до| максимум| не более)?$"
+    r"у меня бюджет|могу потратить|готова? потратить|готова?)(?: за (?:работу|услугу|ремонт))?"
+    r"(?: только| до| максимум| не более)?$"
 )
 ASKING = re.compile(r"(?:у вас|вы (?:прода[её]те|отда[её]те)|в объявлении) (?:цена |стоит )?(?:за)?$")
 ACTION = re.compile(r"^(?:(?:сразу|сегодня|завтра|я|готова?) )*(?:заберу|возьму|куплю)\b")
@@ -69,6 +89,8 @@ class Offer:
     direct: bool
     joins_previous: bool
     clear_bid: bool
+    turn: int
+    phrase: str
 
 
 def clean(text):
@@ -114,12 +136,44 @@ def relative_amount(value: float, reference: float):
     return value
 
 
+def seller_comparison(value, references):
+    """Повтор цены продавца и встречная ставка дают разный контекст торга."""
+    if not references:
+        return (0,) * 6
+    ratios = (relative_amount(value, ref) / relative_amount(ref, value) for ref in references)
+    closest = min(ratios, key=lambda ratio: abs(math.log(max(ratio, 1e-300))))
+    return (1, min(closest, 1e6), closest == 1, .45 <= closest < 1,
+            1 < closest <= 2, value in references)
+
+
 def range_links(chat, found):
     links = [False]
     for (i, first), (j, second) in zip(found, found[1:]):
         gap = chat.messages[i][1][first.end:second.start]
         links.append(i == j and bool(RANGE.fullmatch(gap)))
     return links + [False]
+
+
+def is_excluded(price, left, right):
+    if NOT_PRICE_LEFT.search(left) or REFUSAL.search(left) or LISTED.search(left):
+        return True
+    # У габаритов вроде «50 × 70» единица измерения часто не указана.
+    if (re.search(r"\d\s*[xх×*]$", left) or re.match(r"^[xх×*]\s*\d", right)) and re.fullmatch(
+        r"\d+(?:[.,]\d+)?\s*[мm]?", price, re.I
+    ):
+        return True
+    if (match := re.match(r"^(?:[-–—]|до)\s*(\d+)(?:[.,]\d+)?\s*%", right)) and price.isdecimal():
+        return float(price) <= float(match[1]) <= 100
+    if re.fullmatch(r"тыс(?:яч[аиу]?)?|тыщ[аиу]?|млн", price, re.I) and left[-1:].isdigit():
+        return True
+    if MEASURE.search(right) and not (FIXED_UNIT.search(price) or right.startswith("день добрый")):
+        if re.match(r"^(?:час|месяц|год|день)\b", right) and re.search(r"\b(?:дам|заплачу|предлагаю)$", left):
+            return False
+        return True
+    # «Больше 3000 не дам» обозначает потолок, «3000 не дам» означает отказ.
+    if re.search(r"\b(?:больше|выше|дороже|свыше)$", left) and re.match(r"(?:точно |я |уже )?не ", right):
+        return False
+    return bool(NOT_PRICE_RIGHT.search(right))
 
 
 def amounts(chat, found, links, excluded):
@@ -144,12 +198,23 @@ def amounts(chat, found, links, excluded):
     return values
 
 
-def neighbor(messages, index, direction):
+def neighbors(messages, index, direction):
+    """Сохраняем роль собеседника, даже если покупатель разбил ответ на части."""
+    turns = []
+    seller_text = ""
     for j in range(index + direction, len(messages) if direction > 0 else -1, direction):
         seller, text = messages[j]
-        if text:
-            return ("Продавец" if seller else "Покупатель") + " " + text
-    return ""
+        if not text:
+            continue
+        if seller:
+            seller_text = text
+        piece = text[-72:] if direction < 0 else text[:72]
+        turns.append(("Продавец " if seller else "Покупатель ") + piece)
+        if seller or len(turns) == 3:
+            break
+    if direction < 0:
+        turns.reverse()
+    return " | ".join(turns), seller_text
 
 
 def offers(chat: Chat) -> list[Offer]:
@@ -161,23 +226,34 @@ def offers(chat: Chat) -> list[Offer]:
     links = range_links(chat, found)
     sides = [(clean(chat.messages[i][1][:s.start]), clean(chat.messages[i][1][s.end:]))
              for i, s in found]
-    excluded = [bool(NOT_PRICE_LEFT.search(left) or NOT_PRICE_RIGHT.search(right))
-                for left, right in sides]
+    excluded = [is_excluded(chat.messages[i][1][s.start:s.end], left, right)
+                for (i, s), (left, right) in zip(found, sides)]
+    for k in range(len(found) - 1, 0, -1):
+        if links[k] and excluded[k]:
+            excluded[k - 1] = True
     values = amounts(chat, found, links, excluded)
     clear = mixed_intent(chat, found, sides, excluded)
+    buyer_text = " ".join(t for seller, t in messages if not seller)
+    seller_text = " ".join(t for seller, t in messages if seller)
+    quotes = [(j, span.value) for j, (seller, text) in enumerate(chat.messages)
+              if seller for span in extract(text)]
+    dialog_flags = (bool(NEGOTIATE.search(buyer_text)), bool(BUDGET.search(buyer_text)),
+                    bool(SELLER_ASK.search(seller_text)), bool(NEGOTIATE.search(seller_text)))
+    context_by_turn = {i: (*neighbors(messages, i, -1), *neighbors(messages, i, 1))
+                       for i in {j for j, _ in found}}
     out = []
     for k, (i, span) in enumerate(found):
         raw = chat.messages[i][1]
         price = raw[span.start:span.end]
         left, right = sides[k]
-        before, after = neighbor(messages, i, -1), neighbor(messages, i, 1)
-        prev = before.removeprefix("Продавец ") if before.startswith("Продавец ") else ""
-        reply = after.removeprefix("Продавец ") if after.startswith("Продавец ") else ""
+        before, prev, after, reply = context_by_turn[i]
         around = left[-42:] + " @ " + right[:42]
         short = left[-15:] + " @ " + right[:15]
         low = price.lower()
-        explicit = bool(MONEY.search(low)) or span.scale > 1
+        explicit = bool(MONEY.search(low) or FIXED_UNIT.search(low)) or span.scale > 1
         v = values[k]
+        earlier = [x for j, x in quotes if j < i]
+        later = [x for j, x in quotes if j > i]
         others = values[:k] + values[k + 1:]
         upper, lower = links[k:k + 2]
         flags = (
@@ -211,8 +287,21 @@ def offers(chat: Chat) -> list[Offer]:
             bool(re.search(r"метр|какой год|площад|пробег|размер|когда|сколько лет", prev)),
             bool(DIGITS.search(prev)), bool(DIGITS.search(reply)),
             bool(re.search(r"обмен|доплат|бартер", " ".join(t for _, t in messages[:i]))),
+            *dialog_flags, bool(QUANTITY.search(prev)), bool(SELLER_ASK.search(before)),
+            bool(NEGOTIATE.search(before)), bool(NEGOTIATE.search(after)),
+            bool(LIMIT.search(left)), bool(SERVICE.search(around)),
+            bool(re.search(r"^(?:край|за вс[её]|с торгом|торг|устроит|максимум|за работу)\b", right)),
+            bool(re.search(r"(?:за|по|до|в|на)\s*$", left)) and bool(SERVICE.search(around)),
+            bool(re.search(r"(?:цен[ауые]|стоит|стоимость|сумм[ау]|рублей|бюджет)\s*[:=]?$", left)),
+            bool(re.search(r"(?:\d|[a-zа-я])$", raw[:span.start].lower())),
+            bool(re.match(r"[a-zа-я]", raw[span.end:].lower())),
+            bool(re.search(r"\b(?:отдам|отдал бы|продам|забирайте|выкупите|продать)\b", around)),
+            bool(re.search(r"комплект|детал|материал|за работ|за вс[её]|под ключ|за (?:шт|час|метр)", around)),
+            bool(re.search(r"\b(?:у меня|мне бы|могу|смогу|соглас|готов|давайте|дам|хотел|хочу)", left[-35:])),
             *(bool(pattern.search(part)) for pattern in (PURCHASE, BUDGET, OTHER, REJECT)
               for part in (short, around, left[-35:], right[:35], messages[i][1])),
+            *(flag for refs in (earlier, later, earlier[-2:], later[:2])
+              for flag in seller_comparison(v, refs)),
         )
         lex = " ".join([
             chat.vertical, re.sub(r"\d", "D", low),
@@ -221,8 +310,9 @@ def offers(chat: Chat) -> list[Offer]:
             "prev=" + normalize(prev)[-35:], "next=" + normalize(reply)[:38],
         ])
         context = (f"{CATEGORIES[chat.vertical]}. Покупатель {left[-96:]} [ {price} ] {right[:96]}"
-                   f" | До {before[-70:]} | Далее {after[:70]}")
-        direct = bool(OFFER_LEFT.search(left) or OFFER_RIGHT.search(right))
+                   f" | До {before} | Далее {after}")
+        direct = bool(OFFER_LEFT.search(left) or OFFER_RIGHT.search(right) or PERSONAL.search(left))
+        phrase = (left + " ")[-70:] + " СУММА " + (" " + right)[:70]
         out.append(Offer(price, v, explicit, lex, context, tuple(map(float, flags)),
-                         excluded[k], direct or k in clear, upper, k in clear))
+                         excluded[k], direct or k in clear, upper, k in clear, i, phrase))
     return out

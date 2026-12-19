@@ -30,6 +30,18 @@ def examples(prefix, count):
 
 
 class SmokeTest(unittest.TestCase):
+    def test_cross_validation_needs_only_train(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            fixture('train.csv', examples('train', 48))
+            with (patch('solve.fit', return_value={}) as fit, patch('builtins.print'),
+                  patch('solve.predict', side_effect=lambda _, rows: ['NONE'] * len(rows)) as predict):
+                score = solve.run('.', cross_validate=True)
+            self.assertEqual(fit.call_count, 5)
+            checked = [r.chat_id for call in predict.call_args_list for r in call.args[1]]
+            self.assertCountEqual(checked, [record[0] for record in examples('train', 48)])
+            self.assertEqual(score, 0.)
+            self.assertEqual(list(Path('.').iterdir()), [Path('train.csv')])
+
     def test_light_cli(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             fixture("train.csv", examples("train", 24))

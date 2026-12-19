@@ -1,11 +1,12 @@
 """Отдельная оценка уместности суммы и выбор самого высокого предложения."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from dataset import NONE
 from features import Offer, offers
+from service_model import fit_services, measurement_reply
 
 
 @dataclass
@@ -29,12 +30,21 @@ class Batch:
 def fit_tree(train, labels):
     from catboost import CatBoostClassifier
 
-    model = CatBoostClassifier(iterations=480, depth=6, learning_rate=0.075,
-                               l2_leaf_reg=4, loss_function="Logloss",
-                               random_seed=42, thread_count=4, verbose=False,
-                               allow_writing_files=False)
-    model.fit(np.asarray(train.flatten("numeric"), dtype=np.float32), labels)
-    return model
+    numeric = np.asarray(train.flatten("numeric"), dtype=np.float32)
+    trees = []
+    for seed in (42, 123, 2026):
+        model = CatBoostClassifier(iterations=480, depth=6, learning_rate=0.075,
+                                   l2_leaf_reg=4, loss_function="Logloss",
+                                   random_seed=seed, thread_count=4, verbose=False,
+                                   allow_writing_files=False)
+        model.fit(numeric, labels)
+        trees.append(model)
+
+    def score(batch):
+        data = np.asarray(batch.flatten("numeric"), dtype=np.float32)
+        return sum(m.predict_proba(data, thread_count=4)[:, 1] for m in trees) / len(trees)
+
+    return score
 
 
 def fit_text(train, labels):
@@ -48,22 +58,34 @@ def fit_text(train, labels):
     return model.fit(train.flatten("lexical"), labels)
 
 
-def fit(train_rows, *, use_bert=False, compare=False):
+def fit(train_rows, *, use_bert=False):
     """Здесь доступны только обучающие строки. Возвращаем функции оценки новых диалогов."""
-    train = Batch.build(train_rows)
-    labels = train.labels(train_rows)
+    return fit_batch(train_rows, Batch.build(train_rows), use_bert=use_bert)
+
+
+def fit_batch(train_rows, batch, *, use_bert=False):
+    """Признаки одного диалога можно переиспользовать между частями train."""
+    train = Batch([])
+    rows = []
+    for row, group in zip(train_rows, batch.groups, strict=True):
+        # Пропущенный при извлечении эталон не означает, что все суммы неверны.
+        if row.target not in (None, NONE) and not any(item.text == row.target for item in group):
+            continue
+        train.groups.append(group)
+        rows.append(row)
+    labels = train.labels(rows)
     if len(set(labels)) < 2:
         raise ValueError("Для обучения нужны примеры с ценой и без неё")
-    tree = fit_tree(train, labels)
-    models = {"tree": lambda b: tree.predict_proba(
-        np.asarray(b.flatten("numeric"), dtype=np.float32), thread_count=4)[:, 1]}
-    if not use_bert or compare:
-        text = fit_text(train, labels)
-        models["text"] = lambda b: text.predict_proba(b.flatten("lexical"))[:, 1]
+    models = {"tree": fit_tree(train, labels)}
+    text = fit_text(train, labels)
+    models["text"] = lambda b: text.predict_proba(b.flatten("lexical"))[:, 1]
     if use_bert:
         import encoder
         net = encoder.fit(train.flatten("context"), labels)
         models["bert"] = lambda b: encoder.predict(net, b.flatten("context"))
+        service = fit_services(rows, train)
+        if service is not None:
+            models["service"] = service
     return models
 
 
@@ -71,12 +93,40 @@ def predict(models, rows):
     batch = Batch.build(rows)
     if not any(batch.groups):
         return [NONE] * len(rows)
+    scores, thresholds = candidate_scores(models, rows, batch)
+    return select(batch, scores, threshold=thresholds, ratio=1.0)
+
+
+def candidate_scores(models, rows, batch):
     tree = models["tree"](batch)
+    text = models["text"](batch)
     if "bert" in models:
-        scores = (tree + models["bert"](batch)) / 2
-        return select(batch, scores, threshold=0.40, ratio=0.8)
-    scores = 0.75 * tree + 0.25 * models["text"](batch)
-    return select(batch, scores, threshold=0.30, ratio=0.8)
+        return main_scores(rows, batch, tree, text, models["bert"](batch), models.get("service"))
+    return 0.75 * tree + 0.25 * text, [0.35] * len(rows)
+
+
+def select_main(rows, batch, tree, text, bert, service=None):
+    scores, thresholds = main_scores(rows, batch, tree, text, bert, service)
+    return select(batch, scores, threshold=thresholds, ratio=1.0)
+
+
+def main_scores(rows, batch, tree, text, bert, service=None):
+    scores = 0.60 * tree + 0.30 * bert + 0.10 * text
+    service_threshold = .35
+    if service is not None:
+        indices, estimates = service(rows, batch)
+        if indices:
+            scores[indices] = (scores[indices] + estimates) / 2
+        offset = 0
+        for row, group in zip(rows, batch.groups, strict=True):
+            if row.chat.vertical == "Services":
+                for j, item in enumerate(group):
+                    if measurement_reply(row.chat, item):
+                        scores[offset + j] = 0
+            offset += len(group)
+        service_threshold = .30
+    thresholds = [service_threshold if row.chat.vertical == "Services" else .45 for row in rows]
+    return scores, thresholds
 
 
 def alternatives(group, scores):
@@ -91,6 +141,8 @@ def alternatives(group, scores):
         bounds = group[start:end]
         if not any(item.excluded for item in bounds):
             top = max(bounds, key=lambda x: (x.amount, x.explicit))
+            if not top.clear_bid and any(item.clear_bid for item in bounds):
+                top = replace(top, clear_bid=True)
             yield top, max(scores[start:end]), any(item.direct for item in bounds)
         start = end
 
@@ -115,9 +167,10 @@ def select(batch, scores, threshold, ratio):
         raise ValueError("Получена некорректная оценка модели")
     predictions = []
     start = 0
-    for group in batch.groups:
+    for i, group in enumerate(batch.groups):
         stop = start + len(group)
-        predictions.append(choose(group, scores[start:stop], threshold, ratio))
+        cutoff = threshold[i] if isinstance(threshold, list) else threshold
+        predictions.append(choose(group, scores[start:stop], cutoff, ratio))
         start = stop
     if start != len(scores):
         raise ValueError("Число оценок отличается от числа кандидатов")

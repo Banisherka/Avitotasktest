@@ -55,14 +55,19 @@ def read(path: Path, *, labeled: bool, allow_repeated_ids=False) -> list[Row]:
     return rows
 
 
-def split_train(rows):
+def buyer_fold(chat):
+    buyer = [text for seller, text in chat.messages if not seller]
+    key = json.dumps(buyer, ensure_ascii=False).encode()
+    return int.from_bytes(hashlib.sha256(key).digest()[:8], "big") % 5
+
+
+def split_train(rows, fold=0):
     """Одинаковые сообщения покупателя остаются в одной группе."""
+    if fold not in range(5):
+        raise ValueError("Номер части должен быть от 0 до 4")
     fit, check = [], []
     for row in rows:
-        buyer = [text for seller, text in row.chat.messages if not seller]
-        key = json.dumps(buyer, ensure_ascii=False).encode()
-        group = int.from_bytes(hashlib.sha256(key).digest()[:8], "big")
-        (check if group % 5 == 0 else fit).append(row)
+        (check if buyer_fold(row.chat) == fold else fit).append(row)
     if {r.chat_id for r in fit} & {r.chat_id for r in check}:
         raise ValueError("Один chat_id попал в обе части train")
     return fit, check
